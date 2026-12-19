@@ -20,6 +20,7 @@ button.pri{background:#22a559;border-color:#22a559;color:#fff}
 input[type=range]{width:120px;accent-color:var(--ac)}
 select{font:inherit;color:var(--tx);background:#363943;border:1px solid var(--bd);border-radius:8px;padding:7px;min-height:38px}
 #info{font-size:12px;color:#9aa0ad}
+@keyframes ind{0%{margin-left:-35%}100%{margin-left:100%}}
 #prev{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(20,21,26,.94);z-index:6;padding:16px;text-align:center}
 #pbox{max-height:100%;max-width:100%;display:flex;flex-direction:column;gap:10px;align-items:center}
 #pimg{overflow:auto;max-width:100%;min-height:0;background:#8a8a8a;border-radius:8px}
@@ -43,6 +44,7 @@ canvas#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;dis
   <div class="g" id="tools">
    <button data-t="erase" class="on" title="E">🧽 ยางลบ</button>
    <button data-t="restore" title="R">🖌️ ทาคืน</button>
+   <button data-t="wand" title="W">🪄 คลิกลบ</button>
    <button data-t="pan" title="H">✋ เลื่อน</button>
    <button data-t="crop" title="C">✂️ ครอป</button>
   </div>
@@ -211,7 +213,8 @@ cv.addEventListener('pointerdown',e=>{
     const h=cropHit(p);
     if(h){drag={t:'edit',h,start:iw,r:{...crop}}}
     else{const ax=clamp(iw.x,0,work.width),ay=clamp(iw.y,0,work.height);crop={x:ax,y:ay,w:0,h:0};drag={t:'new',ax,ay}}
-  }else{
+  }else if(tool==='wand'){drag={t:'wand',sx:p.x,sy:p.y,iw}}
+  else{
     snap();drag={t:'paint',last:iw};stamp(iw.x,iw.y);
   }
   render();
@@ -224,6 +227,7 @@ cv.addEventListener('pointermove',e=>{
     const ns=clamp(gest.v.s*d/gest.d,MINZ,MAXZ),ip={x:(gest.c.x-gest.v.x)/gest.v.s,y:(gest.c.y-gest.v.y)/gest.v.s};
     view.s=ns;view.x=c.x-ip.x*ns;view.y=c.y-ip.y*ns;render();return;
   }
+  if(drag&&drag.t==='wand'&&Math.hypot(p.x-drag.sx,p.y-drag.sy)>10)drag=null;
   if(drag){
     const iw=toImg(p);
     if(drag.t==='pan'){view.x+=p.x-drag.lx;view.y+=p.y-drag.ly;drag.lx=p.x;drag.ly=p.y}
@@ -246,6 +250,7 @@ cv.addEventListener('pointermove',e=>{
   render();
 });
 function up(e){
+  if(e.type==='pointerup'&&drag&&drag.t==='wand'&&pts.size===1)wandAt(drag.iw);
   pts.delete(e.pointerId);
   if(pts.size<2)gest=null;
   if(pts.size===0){if(drag&&drag.t==='paint')render();drag=null}
@@ -290,12 +295,40 @@ addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key==='z'){undo();e.preventDefault();return}
   if(e.ctrlKey||e.metaKey)return;
   const k=e.key.toLowerCase();
-  if(k==='e')setTool('erase');else if(k==='r')setTool('restore');else if(k==='h')setTool('pan');else if(k==='c')setTool('crop');
+  if(k==='e')setTool('erase');else if(k==='r')setTool('restore');else if(k==='h')setTool('pan');else if(k==='w')setTool('wand');else if(k==='c')setTool('crop');
   else if(k==='['){size=Math.max(1,size-(size>40?10:2));$('size').value=size;$('sz').textContent=size;render()}
   else if(k===']'){size=Math.min(400,size+(size>=40?10:2));$('size').value=size;$('sz').textContent=size;render()}
   else if(k==='enter'&&tool==='crop')$('capply').click();
 });
 addEventListener('keyup',e=>{if(e.code==='Space'){space=false;setTool(tool)}});
+
+// ---------- click-to-remove (magic wand) ----------
+function wandAt(iw){
+  const w=work.width,h=work.height,x0=Math.floor(iw.x),y0=Math.floor(iw.y);
+  if(x0<0||y0<0||x0>=w||y0>=h)return;
+  const img=wx.getImageData(0,0,w,h),d=img.data,s=(y0*w+x0)*4;
+  if(d[s+3]<10)return; // already transparent
+  const R=d[s],G=d[s+1],B=d[s+2],thr=$('tol').value*3.5,glob=$('glob').checked,N=w*h;
+  const dist=i=>Math.hypot(d[i]-R,d[i+1]-G,d[i+2]-B);
+  const ok=p=>{const i=p*4;return d[i+3]>=10&&dist(i)<=thr};
+  snap();
+  const m=new Uint8Array(N);
+  if(glob){for(let p=0;p<N;p++)if(ok(p))m[p]=1}
+  else{
+    const st=new Int32Array(N);let n=0;
+    const push=p=>{if(!m[p]&&ok(p)){m[p]=1;st[n++]=p}};
+    push(y0*w+x0);
+    while(n){const p=st[--n],x=p%w;if(x>0)push(p-1);if(x<w-1)push(p+1);if(p>=w)push(p-w);if(p<N-w)push(p+w)}
+  }
+  for(let p=0;p<N;p++){
+    const i=p*4;if(m[p]){d[i+3]=0;continue}
+    const x=p%w;
+    if(d[i+3]>=10&&((x>0&&m[p-1])||(x<w-1&&m[p+1])||(p>=w&&m[p-w])||(p<N-w&&m[p+w]))){
+      const k=(dist(i)-thr)/(thr*.5);if(k<1)d[i+3]=d[i+3]*Math.max(0,k);
+    }
+  }
+  wx.putImageData(img,0,0);render();
+}
 
 // ---------- auto remove background ----------
 function autoBG(){
@@ -396,25 +429,59 @@ function bleed(img,passes){ // spread edge colours into transparent area so the 
   for(let p=0;p<N;p++)d[p*4+3]=255;
 }
 function busyMsg(t){const b=$('busy');b.style.display=t?'flex':'none';b.textContent=t||''}
+let aiUI=null,aiTimer=0,aiT0=0,aiP0=0,aiText='',aiPct=null,aiAbort=null,aiCancelled=false;
+function aiShow(){
+  const bx=$('busy');bx.style.display='flex';bx.style.flexDirection='column';bx.textContent='';
+  const t=document.createElement('div');
+  const bar=document.createElement('div');bar.style.cssText='width:min(320px,80vw);height:10px;border-radius:6px;background:#3b3e48;margin:14px 0 6px;overflow:hidden';
+  const fill=document.createElement('div');fill.style.cssText='height:100%;width:0;background:#4f8cff';bar.appendChild(fill);
+  const sub=document.createElement('div');sub.style.cssText='font-size:13px;color:#9aa0ad';
+  const c=document.createElement('button');c.textContent='✕ ยกเลิก';c.style.marginTop='16px';c.onclick=aiCancel;
+  bx.append(t,bar,sub,c);aiUI={t,fill,sub};aiT0=Date.now();aiP0=0;aiTimer=setInterval(aiTick,500);
+}
+function aiSet(text,pct){
+  aiText=text;aiPct=pct;if(pct!=null&&!aiP0)aiP0=Date.now();if(pct==null)aiP0=0;aiTick();
+}
+function aiTick(){
+  if(!aiUI)return;
+  const sec=Math.floor((Date.now()-aiT0)/1000);
+  aiUI.t.textContent=aiText+(aiPct!=null?' '+Math.round(aiPct*100)+'%':'');
+  let sub='ผ่านไป '+sec+' วินาที';
+  if(aiPct!=null){
+    aiUI.fill.style.animation='none';aiUI.fill.style.marginLeft='0';aiUI.fill.style.width=Math.round(aiPct*100)+'%';
+    if(aiPct>.03&&aiPct<1){const rem=Math.round((Date.now()-aiP0)/aiPct*(1-aiPct)/1000);sub+=' · เหลือประมาณ '+rem+' วินาที'}
+  }else{aiUI.fill.style.width='35%';aiUI.fill.style.animation='ind 1.2s linear infinite'}
+  aiUI.sub.textContent=sub;
+}
+function aiHide(){clearInterval(aiTimer);aiUI=null;aiPct=null;aiP0=0;const bx=$('busy');bx.style.display='none';bx.textContent=''}
+function aiCancel(){aiCancelled=true;if(aiAbort)aiAbort.abort();aiSet('กำลังยกเลิก…',null)}
+const aiChk=()=>{if(aiCancelled)throw new Error('cancelled')};
+const nap=ms=>new Promise(r=>setTimeout(r,ms));
 async function aiUp(f){
   if(!work||busy)return;
   const w=orig.width,h=orig.height,nw=w*f,nh=h*f;
   if(nw*nh>(IOS?16e6:1.2e8)||nw>16000||nh>16000){alert('ผลลัพธ์ใหญ่เกินไปบนอุปกรณ์นี้ ('+nw+'×'+nh+' px) ลองใช้ AI 2× หรือย่อภาพก่อน');return}
   if(w*h>4e6){alert('ภาพต้นฉบับใหญ่เกินไปสำหรับ AI ('+w+'×'+h+' px) แนะนำไม่เกินประมาณ 2,000×2,000 px');return}
-  busy=true;busyMsg('กำลังโหลดโมเดล AI… (ครั้งแรกอาจใช้เวลาสักครู่)');
+  busy=true;aiCancelled=false;aiAbort=new AbortController();aiShow();
   try{
-    const up=await getUp($('aiq').value,f);
-    busyMsg('กำลังเตรียมภาพ…');await new Promise(r=>setTimeout(r,30));
+    aiSet('กำลังโหลดไลบรารี AI… (ครั้งแรกอาจใช้เวลาสักครู่)',null);await nap(30);
+    const up=await getUp($('aiq').value,f);aiChk();
+    aiSet('กำลังเตรียมภาพ…',null);await nap(60);
     const img=orig.getContext('2d').getImageData(0,0,w,h);bleed(img,8);
-    const inp=mk(w,h);inp.getContext('2d').putImageData(img,0,0);
-    const url=await up.upscale(inp,{patchSize:64,padding:2,progress:p=>busyMsg('AI กำลังขยายภาพ '+Math.round(p*100)+'%')});
-    busyMsg('กำลังรวมภาพ…');
+    const inp=mk(w,h);inp.getContext('2d').putImageData(img,0,0);aiChk();
+    aiSet('กำลังโหลดโมเดล AI… (ครั้งแรกอาจใช้เวลาสักครู่)',null);await nap(30);
+    const url=await up.upscale(inp,{patchSize:64,padding:2,awaitNextFrame:true,signal:aiAbort.signal,
+      progress:p=>{if(aiCancelled)throw new Error('cancelled');aiSet('AI กำลังขยายภาพ',p)}});
+    aiChk();aiSet('กำลังรวมภาพ…',null);await nap(60);
     const im=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=()=>no(new Error('อ่านผลลัพธ์ไม่ได้'));i.src=url});
     const apply=src=>{const c=mk(nw,nh),g=c.getContext('2d');g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';g.drawImage(im,0,0,nw,nh);g.globalCompositeOperation='destination-in';g.drawImage(src,0,0,nw,nh);return c};
-    const a=apply(work),b=apply(orig);
-    pushH({work,orig});setWork(a);orig=b;crop=null;fit();
-  }catch(e){alert('AI ขยายภาพไม่สำเร็จ: '+(e&&e.message||e)+'\nลองเลือกโหมด "เร็ว" หรือใช้ปุ่มขยายปกติ')}
-  finally{busy=false;busyMsg('')}
+    const a=apply(work),b=apply(orig);aiChk();
+    pushH({work,orig});setWork(a);orig=b;crop=null;fit();aiHide();
+  }catch(e){
+    aiHide();
+    if(!aiCancelled&&!(e&&e.name==='AbortError'))alert('AI ขยายภาพไม่สำเร็จ: '+(e&&e.message||e)+'\nลองเลือกโหมด "เร็ว" ใช้ภาพที่เล็กลง หรือใช้ปุ่มขยายปกติ');
+  }
+  finally{busy=false;aiAbort=null}
 }
 $('ai2').onclick=()=>aiUp(2);
 $('ai4').onclick=()=>aiUp(4);
